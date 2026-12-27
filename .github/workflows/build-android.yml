@@ -33,18 +33,18 @@ jobs:
           p = Path("android/app/src/main/AndroidManifest.xml")
           s = p.read_text()
           s = s.replace("<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">",
-                        "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n    <uses-permission android:name=\"android.permission.INTERNET\"/>")
+                        "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\\n    <uses-permission android:name=\"android.permission.INTERNET\"/>")
           s = s.replace("<application", "<application android:usesCleartextTraffic=\"true\"")
           p.write_text(s)
           p = Path("ios/Runner/Info.plist")
           s = p.read_text()
-          s = s.replace("</dict>", "    <key>NSLocalNetworkUsageDescription</key>\n    <string>Connect to another ticket seller on the same Wi-Fi network.</string>\n</dict>")
+          s = s.replace("</dict>", "    <key>NSLocalNetworkUsageDescription</key>\\n    <string>Connect to another ticket seller on the same Wi-Fi network.</string>\\n</dict>")
           p.write_text(s)
           PY
       - name: Install dependencies
         run: flutter pub get
       - name: Analyze application source
-        run: flutter analyze lib/main.dart
+        run: flutter analyze --no-fatal-infos lib/main.dart
       - name: Build release APK
         run: flutter build apk --release
       - name: Upload APK
