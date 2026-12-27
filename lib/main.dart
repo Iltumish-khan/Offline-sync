@@ -16,11 +16,7 @@ class TicketState {
 
   int get available => total - sold;
 
-  Map<String, dynamic> toJson() => {
-        'total': total,
-        'sold': sold,
-        'sales': sales,
-      };
+  Map<String, dynamic> toJson() => {'total': total, 'sold': sold, 'sales': sales};
 
   factory TicketState.fromJson(Map<String, dynamic> json) => TicketState(
         total: (json['total'] as num?)?.toInt() ?? 0,
@@ -59,6 +55,7 @@ class _CounterHomeState extends State<CounterHome> {
   final _ipController = TextEditingController();
   final _totalController = TextEditingController(text: '100');
   TicketState _state = const TicketState(total: 0, sold: 0, sales: []);
+  final List<WebSocket> _clients = [];
   String _status = 'Not connected';
   String? _hostAddress;
   bool _isHost = false;
@@ -68,6 +65,9 @@ class _CounterHomeState extends State<CounterHome> {
   void dispose() {
     _subscription?.cancel();
     _channel?.sink.close();
+    for (final client in _clients) {
+      client.close();
+    }
     _server?.close(force: true);
     _ipController.dispose();
     _totalController.dispose();
@@ -77,17 +77,6 @@ class _CounterHomeState extends State<CounterHome> {
   Future<void> _saveState() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('ticket_state', jsonEncode(_state.toJson()));
-  }
-
-  Future<TicketState> _loadState() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString('ticket_state');
-    if (raw == null) return const TicketState(total: 0, sold: 0, sales: []);
-    try {
-      return TicketState.fromJson(jsonDecode(raw) as Map<String, dynamic>);
-    } catch (_) {
-      return const TicketState(total: 0, sold: 0, sales: []);
-    }
   }
 
   Future<void> _createCounter() async {
@@ -102,6 +91,10 @@ class _CounterHomeState extends State<CounterHome> {
     });
     try {
       await _server?.close(force: true);
+      for (final client in _clients) {
+        await client.close();
+      }
+      _clients.clear();
       _state = TicketState(total: total, sold: 0, sales: []);
       await _saveState();
       _server = await HttpServer.bind(InternetAddress.anyIPv4, 4040, shared: true);
@@ -109,9 +102,10 @@ class _CounterHomeState extends State<CounterHome> {
       String? address;
       for (final interface in interfaces) {
         for (final addr in interface.addresses) {
-          if (!addr.isLoopback && addr.address.startsWith('192.168.') ||
-              (!addr.isLoopback && addr.address.startsWith('10.')) ||
-              (!addr.isLoopback && RegExp(r'^172\\.(1[6-9]|2[0-9]|3[0-1])\\.').hasMatch(addr.address))) {
+          if (!addr.isLoopback &&
+              (addr.address.startsWith('192.168.') ||
+                  addr.address.startsWith('10.') ||
+                  addr.address.startsWith('172.'))) {
             address = addr.address;
             break;
           }
@@ -144,18 +138,17 @@ class _CounterHomeState extends State<CounterHome> {
       return;
     }
     final socket = await WebSocketTransformer.upgrade(request);
+    _clients.add(socket);
     socket.add(jsonEncode({'type': 'state', 'state': _state.toJson()}));
     socket.listen((raw) async {
       try {
         final message = jsonDecode(raw as String) as Map<String, dynamic>;
         if (message['type'] == 'sell') {
-          // All sales are processed sequentially by the host event loop.
           if (_state.available > 0) {
-            final saleId = DateTime.now().toIso8601String();
             _state = TicketState(
               total: _state.total,
               sold: _state.sold + 1,
-              sales: [saleId, ..._state.sales].take(20).toList(),
+              sales: [DateTime.now().toIso8601String(), ..._state.sales].take(20).toList(),
             );
             await _saveState();
             _broadcastState();
@@ -166,10 +159,10 @@ class _CounterHomeState extends State<CounterHome> {
       } catch (_) {
         socket.add(jsonEncode({'type': 'error', 'message': 'Invalid request.'}));
       }
-    }, onDone: () {});
+    }, onDone: () {
+      _clients.remove(socket);
+    });
   }
-
-  final List<WebSocket> _clients = [];
 
   void _broadcastState() {
     final payload = jsonEncode({'type': 'state', 'state': _state.toJson()});
@@ -206,7 +199,7 @@ class _CounterHomeState extends State<CounterHome> {
         if (mounted) setState(() { _status = 'Disconnected'; });
       });
       if (mounted) setState(() { _isHost = false; _status = 'Connected to $ip'; _busy = false; });
-    } catch (e) {
+    } catch (_) {
       if (mounted) setState(() { _status = 'Connection failed. Check Wi-Fi and IP.'; _busy = false; });
     }
   }
@@ -217,7 +210,6 @@ class _CounterHomeState extends State<CounterHome> {
       return;
     }
     if (_isHost) {
-      // Host is the authority; the next broadcast updates every connected seller.
       _state = TicketState(
         total: _state.total,
         sold: _state.sold + 1,
@@ -236,50 +228,47 @@ class _CounterHomeState extends State<CounterHome> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Offline Ticket Sync', style: TextStyle(fontWeight: FontWeight.w700)),
-        centerTitle: false,
-      ),
-      body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(20),
-          children: [
-            _connectionCard(),
-            const SizedBox(height: 18),
-            Row(children: [
-              Expanded(child: _statCard('Available', _state.available, const Color(0xFF16865B))),
-              const SizedBox(width: 12),
-              Expanded(child: _statCard('Sold', _state.sold, const Color(0xFF365CF5))),
-            ]),
-            const SizedBox(height: 18),
-            SizedBox(
-              height: 56,
-              child: FilledButton.icon(
-                onPressed: _state.available > 0 && (_isHost || _channel != null) ? _sellTicket : null,
-                icon: const Icon(Icons.confirmation_number_outlined),
-                label: const Text('Sell 1 ticket', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-              ),
-            ),
-            const SizedBox(height: 22),
-            const Text('Recent activity', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
-            const SizedBox(height: 10),
-            if (_state.sales.isEmpty)
-              const Card(child: Padding(padding: EdgeInsets.all(18), child: Text('No tickets sold yet.')))
-            else
-              ..._state.sales.take(8).map((sale) => Card(
-                    child: ListTile(
-                      leading: const CircleAvatar(child: Icon(Icons.check)),
-                      title: const Text('1 ticket sold'),
-                      subtitle: Text(_formatTime(sale)),
-                    ),
-                  )),
-          ],
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(
+          title: const Text('Offline Ticket Sync', style: TextStyle(fontWeight: FontWeight.w700)),
         ),
-      ),
-    );
-  }
+        body: SafeArea(
+          child: ListView(
+            padding: const EdgeInsets.all(20),
+            children: [
+              _connectionCard(),
+              const SizedBox(height: 18),
+              Row(children: [
+                Expanded(child: _statCard('Available', _state.available, const Color(0xFF16865B))),
+                const SizedBox(width: 12),
+                Expanded(child: _statCard('Sold', _state.sold, const Color(0xFF365CF5))),
+              ]),
+              const SizedBox(height: 18),
+              SizedBox(
+                height: 56,
+                child: FilledButton.icon(
+                  onPressed: _state.available > 0 && (_isHost || _channel != null) ? _sellTicket : null,
+                  icon: const Icon(Icons.confirmation_number_outlined),
+                  label: const Text('Sell 1 ticket', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                ),
+              ),
+              const SizedBox(height: 22),
+              const Text('Recent activity', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 10),
+              if (_state.sales.isEmpty)
+                const Card(child: Padding(padding: EdgeInsets.all(18), child: Text('No tickets sold yet.')))
+              else
+                ..._state.sales.take(8).map((sale) => Card(
+                      child: ListTile(
+                        leading: const CircleAvatar(child: Icon(Icons.check)),
+                        title: const Text('1 ticket sold'),
+                        subtitle: Text(_formatTime(sale)),
+                      ),
+                    )),
+            ],
+          ),
+        ),
+      );
 
   Widget _connectionCard() => Card(
         elevation: 0,
@@ -309,10 +298,7 @@ class _CounterHomeState extends State<CounterHome> {
               onPressed: _busy ? null : _createCounter,
               child: const Text('Create counter on this device'),
             )),
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 10),
-              child: Divider(),
-            ),
+            const Padding(padding: EdgeInsets.symmetric(vertical: 10), child: Divider()),
             TextField(
               controller: _ipController,
               keyboardType: TextInputType.url,
