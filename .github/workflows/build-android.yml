@@ -1,0 +1,55 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Generate Android and iOS runner scaffolding
+        run: flutter create --platforms=android,ios --project-name offline_sync .
+      - name: Apply local-network platform permissions
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("android/app/src/main/AndroidManifest.xml")
+          s = p.read_text()
+          s = s.replace("<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">",
+                        "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n    <uses-permission android:name=\"android.permission.INTERNET\"/>")
+          s = s.replace("<application", "<application android:usesCleartextTraffic=\"true\"")
+          p.write_text(s)
+          p = Path("ios/Runner/Info.plist")
+          s = p.read_text()
+          s = s.replace("</dict>", "    <key>NSLocalNetworkUsageDescription</key>\n    <string>Connect to another ticket seller on the same Wi-Fi network.</string>\n</dict>")
+          p.write_text(s)
+          PY
+      - name: Install dependencies
+        run: flutter pub get
+      - name: Analyze
+        run: flutter analyze
+      - name: Build release APK
+        run: flutter build apk --release
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-sync-release-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
